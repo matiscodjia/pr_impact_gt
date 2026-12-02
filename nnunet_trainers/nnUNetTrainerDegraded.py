@@ -109,7 +109,14 @@ class nnUNetTrainerDegraded(nnUNetTrainer):
         device: torch.device = torch.device("cuda"),
     ):
         super().__init__(plans, configuration, fold, dataset_json, device)
-        self.degradation_pipeline = _load_stochastic_pipeline(self._DEFAULT_PIPELINE)
+        # Only the GENERIC trainer reads `stochastic_degradations` from the configuration. A
+        # dedicated subclass (M1, M2, their replicates, the dose trainers) keeps its own
+        # _DEFAULT_PIPELINE. Before 2026-11-24 the configuration overrode every subclass,
+        # so nnUNetTrainerDriftMu0 (M2) and its replicates trained on distal_omission r2 p0.3.
+        if type(self) is nnUNetTrainerDegraded:
+            self.degradation_pipeline = _load_stochastic_pipeline(self._DEFAULT_PIPELINE)
+        else:
+            self.degradation_pipeline = [dict(c) for c in self._DEFAULT_PIPELINE]
         self.num_epochs = _num_epochs_from_config()
         if os.environ.get("DEBUG_PIPELINE") == "1":
             self.num_epochs = 2
@@ -124,7 +131,8 @@ class nnUNetTrainerDegraded(nnUNetTrainer):
         self._corr_len = 4.0  # correlation length (voxels) of the smoothed noise fields
 
         pipeline_summary = " | ".join(
-            f"{c['family']}(r={c['r']}, p={c['p']})" for c in self.degradation_pipeline
+            f"{c['family']}(r={c['r']}, p={c['p']}, mu={c.get('mu', 0.0)})"
+            for c in self.degradation_pipeline
         )
         self.print_to_log_file(
             f"\n{'='*60}\n"
@@ -134,6 +142,33 @@ class nnUNetTrainerDegraded(nnUNetTrainer):
             f"  epochs   : {self.num_epochs}\n"
             f"{'='*60}\n"
         )
+
+    # ---- run manifest: what this training REALLY applies (written next to debug.json) ----
+    _MANIFEST_BATCHES = 20   # batches over which the observed volume change is measured
+
+    def _write_noise_manifest(self) -> None:
+        import json
+        folder = getattr(self, "output_folder", None)
+        if not folder:
+            return
+        os.makedirs(folder, exist_ok=True)
+        n = max(self._vol_before, 1)
+        manifest = {
+            "trainer": type(self).__name__,
+            "pipeline": self.degradation_pipeline,
+            "num_epochs": self.num_epochs,
+            "observed": {"batches": self._manifest_seen,
+                         "foreground_before": int(self._vol_before),
+                         "foreground_after": int(self._vol_after),
+                         "volume_change": (self._vol_after - self._vol_before) / n},
+        }
+        with open(os.path.join(folder, "noise_manifest.json"), "w") as f:
+            json.dump(manifest, f, indent=2)
+
+    def on_train_start(self):
+        super().on_train_start()
+        self._manifest_seen, self._vol_before, self._vol_after = 0, 0, 0
+        self._write_noise_manifest()
 
     def _degrade_segmentation(self, seg_np: np.ndarray) -> np.ndarray:
         """Apply the noise pipeline, family by family, to one segmentation.
@@ -162,9 +197,18 @@ class nnUNetTrainerDegraded(nnUNetTrainer):
         target_fullres = target[0]                    # (B, 1, D, H, W)
         target_np = target_fullres.cpu().numpy()
 
+        measuring = getattr(self, "_manifest_seen", self._MANIFEST_BATCHES) < self._MANIFEST_BATCHES
         for b in range(target_np.shape[0]):
             seg = target_np[b, 0]                     # (D, H, W)
+            if measuring:
+                self._vol_before += int((seg > 0).sum())
             target_np[b, 0] = self._degrade_segmentation(seg)
+            if measuring:
+                self._vol_after += int((target_np[b, 0] > 0).sum())
+        if measuring:
+            self._manifest_seen += 1
+            if self._manifest_seen == self._MANIFEST_BATCHES:
+                self._write_noise_manifest()
 
         target_fullres_degraded = torch.from_numpy(target_np).to(
             target_fullres.device, dtype=target_fullres.dtype
@@ -197,8 +241,8 @@ class nnUNetTrainerDegradedOmissionOnly(nnUNetTrainerDegraded):
     ]
 
 
-class nnUNetTrainerDriftMu0(nnUNetTrainerDegraded):
-    """M2: UNBIASED boundary noise, boundary_drift mu = 0, on the fly.
+class nnUNetTrainerDriftMu0Fixed(nnUNetTrainerDegraded):
+    """M2 (true): UNBIASED boundary noise, boundary_drift mu = 0, on the fly.
 
     r1 p0.5, mu = 0 -> NSD@0.5 ~ 0.88 (inside the window). Redrawn at each epoch: the
     zero-mean fluctuations average out, so this acts as augmentation (Q2). A LEARNABLE
@@ -207,6 +251,25 @@ class nnUNetTrainerDriftMu0(nnUNetTrainerDegraded):
     _DEFAULT_PIPELINE = [
         {"family": "boundary_drift", "r": 1, "p": 0.5, "mu": 0.0},
     ]
+
+
+class nnUNetTrainerDriftMu0(nnUNetTrainerDegraded):
+    """LEGACY name, kept only so the existing checkpoints can still be loaded for inference.
+
+    Until 2026-11-24 the configuration (stochastic_degradations) overrode every subclass:
+    every model trained under this name (and _s1/_s2) actually trained on
+    distal_omission r2 p0.3, like M1 -- i.e. it is an M1 replicate, NOT the drift model.
+    Training under this name is refused: resuming one of its folds (--c) would switch the
+    noise in the middle of a training. The true M2 is nnUNetTrainerDriftMu0Fixed.
+    """
+    _DEFAULT_PIPELINE = [
+        {"family": "distal_omission", "r": 2, "p": 0.3},   # what these models really saw
+    ]
+
+    def __init__(self, *args, **kwargs):
+        raise RuntimeError(
+            f"{type(self).__name__} is a legacy name (it trained on distal_omission, see its "
+            "docstring); train nnUNetTrainerDriftMu0Fixed instead.")
 
 
 # ============================================================================
@@ -261,6 +324,14 @@ class nnUNetTrainerDriftMu0_s1(_SeedMixin, nnUNetTrainerDriftMu0):
 
 
 class nnUNetTrainerDriftMu0_s2(_SeedMixin, nnUNetTrainerDriftMu0):
+    _SEED = 2
+
+
+class nnUNetTrainerDriftMu0Fixed_s1(_SeedMixin, nnUNetTrainerDriftMu0Fixed):
+    _SEED = 1
+
+
+class nnUNetTrainerDriftMu0Fixed_s2(_SeedMixin, nnUNetTrainerDriftMu0Fixed):
     _SEED = 2
 
 

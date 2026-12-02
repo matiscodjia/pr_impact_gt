@@ -5,6 +5,7 @@
 #
 # Run ON the node, from the repository root:
 #     bash cluster/launch_gpu.sh --debug                 # 2 epochs, checks the mechanics
+#     bash cluster/launch_gpu.sh --tiers M               # true M2 (drift mu=0), 5 folds
 #     bash cluster/launch_gpu.sh --tiers S               # seed 1, 3 regimes, 5 folds
 #     bash cluster/launch_gpu.sh --tiers S --folds 0 1   # folds 0 and 1 only
 #     bash cluster/launch_gpu.sh --tiers T               # seed 2
@@ -100,7 +101,7 @@ if [[ "$DRY" == 0 ]]; then
   TDIR="$($PY -c "import nnunetv2,os;print(os.path.join(nnunetv2.__path__[0],'training','nnUNetTrainer'))")"
   cp nnunet_trainers/nnUNetTrainerDegraded.py "$TDIR/"
   echo "trainers installed in $TDIR"
-  $PY -c "from nnunetv2.training.nnUNetTrainer.nnUNetTrainerDegraded import nnUNetTrainerStd_s1, nnUNetTrainerDriftMu0_s2; print('replicate trainers import: OK')"
+  $PY -c "from nnunetv2.training.nnUNetTrainer.nnUNetTrainerDegraded import nnUNetTrainerStd_s1, nnUNetTrainerDriftMu0Fixed, nnUNetTrainerDriftMu0Fixed_s1; print('replicate trainers import: OK')"
 fi
 
 if [[ "$Q3" == 1 ]]; then

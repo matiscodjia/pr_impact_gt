@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Write configs/generated_seeds_config.yaml: the study configuration where the model
-matrix is replaced by the seed replicates (M0/M1/M2 x seeds 1 and 2, Dataset100).
+matrix is replaced by the seed replicates (M0/M1/M2 x seeds 1 and 2, Dataset100) and by
+the true M2 (tier M).
+
+M2 = nnUNetTrainerDriftMu0Fixed (boundary_drift mu = 0). The models trained before
+2026-11-24 under nnUNetTrainerDriftMu0* actually trained on distal_omission (configuration
+bug, see nnunet_trainers/nnUNetTrainerDegraded.py): they are M1 replicates. The true M2
+therefore has its own names (M2fix_*), its own folders, and never resumes an old fold.
 
 Why a separate file: experiment_config.yaml is read by report.py and collect_metrics.py for
 the study; adding models to it would change the study's tables. All the other blocks
 (training, scenarios, calibration, ...) are copied unchanged.
 
-Tiers: S = seed 1, T = seed 2. Model names: M0_Star_s1, M1_Omission_s1, ...
+Tiers: M = true M2, default seed (M2fix_Drift_mu0); S = seed 1, T = seed 2.
+Model names: M0_Star_s1, M1_Omission_s1, M2fix_Drift_mu0_s1, ...
 
     python cluster/make_seed_config.py
 """
@@ -18,7 +25,7 @@ import yaml
 REPLICATES = [  # (base model name, base trainer)
     ("M0_Star", "nnUNetTrainerStd"),
     ("M1_Omission", "nnUNetTrainerDegradedOmissionOnly"),
-    ("M2_Drift_mu0", "nnUNetTrainerDriftMu0"),
+    ("M2fix_Drift_mu0", "nnUNetTrainerDriftMu0Fixed"),
 ]
 TIER_OF_SEED = {1: "S", 2: "T"}
 
@@ -30,7 +37,8 @@ def main():
     args = ap.parse_args()
     with open(args.base, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    models = []
+    models = [{"name": "M2fix_Drift_mu0", "trainer": "nnUNetTrainerDriftMu0Fixed",
+               "dataset_id": 100, "tier": "M"}]
     for seed, tier in TIER_OF_SEED.items():
         for name, trainer in REPLICATES:
             models.append({"name": f"{name}_s{seed}", "trainer": f"{trainer}_s{seed}",
