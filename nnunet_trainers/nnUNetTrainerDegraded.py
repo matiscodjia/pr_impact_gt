@@ -273,6 +273,31 @@ class nnUNetTrainerDriftMu0(nnUNetTrainerDegraded):
 
 
 # ============================================================================
+# Dose of the boundary bias (curve "training bias mu -> performance on clean R*")
+# ============================================================================
+# Same noise as the true M2 (boundary_drift r1 p0.5, redrawn at every batch), with a bias
+# mu != 0. mu = 0 is nnUNetTrainerDriftMu0Fixed itself. Name: P = positive (dilation),
+# M = negative (erosion), 3 digits = mu x 100 (P050 = +0.5).
+# NB: the drift only moves voxels of the surface band (+/- 1 voxel): beyond mu ~ 1 the
+# label change saturates (pipeline/calibrate_drift_mu.py measures it).
+DOSE_MUS = {"P025": 0.25, "P050": 0.5, "P100": 1.0, "P200": 2.0,
+            "M025": -0.25, "M050": -0.5, "M100": -1.0}
+
+
+def _dose_trainer(tag: str, mu: float):
+    return type(f"nnUNetTrainerDoseDriftMu{tag}", (nnUNetTrainerDegraded,), {
+        "__doc__": f"Dose study: boundary_drift r1 p0.5, mu = {mu:+.2f}, on the fly.",
+        "_DEFAULT_PIPELINE": [{"family": "boundary_drift", "r": 1, "p": 0.5, "mu": mu}],
+    })
+
+
+for _tag, _mu in DOSE_MUS.items():
+    _cls = _dose_trainer(_tag, _mu)
+    globals()[_cls.__name__] = _cls     # nnU-Net finds trainers by class name in this module
+del _tag, _mu, _cls
+
+
+# ============================================================================
 # Seed replicates (training-seed variance)
 # ============================================================================
 # nnU-Net names the output folder after the trainer, so two trainings of the SAME trainer

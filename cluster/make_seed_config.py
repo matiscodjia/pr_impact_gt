@@ -12,7 +12,10 @@ Why a separate file: experiment_config.yaml is read by report.py and collect_met
 the study; adding models to it would change the study's tables. All the other blocks
 (training, scenarios, calibration, ...) are copied unchanged.
 
-Tiers: M = true M2, default seed (M2fix_Drift_mu0); S = seed 1, T = seed 2.
+Tiers: M = true M2, default seed (M2fix_Drift_mu0); S = seed 1, T = seed 2;
+D = dose of the boundary bias (Dose_mu<TAG>, trainers nnUNetTrainerDoseDriftMu<TAG>), the
+tags listed in DOSE_MUS (environment, default "P025 P050 P100"; choose them from
+results/drift_mu_calibration_summary.csv).
 Model names: M0_Star_s1, M1_Omission_s1, M2fix_Drift_mu0_s1, ...
 
     python cluster/make_seed_config.py
@@ -43,6 +46,9 @@ def main():
         for name, trainer in REPLICATES:
             models.append({"name": f"{name}_s{seed}", "trainer": f"{trainer}_s{seed}",
                            "dataset_id": 100, "tier": tier})
+    for tag in os.environ.get("DOSE_MUS", "P025 P050 P100").split():
+        models.append({"name": f"Dose_mu{tag}", "trainer": f"nnUNetTrainerDoseDriftMu{tag}",
+                       "dataset_id": 100, "tier": "D"})
     cfg["experiment"]["models"] = models
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:

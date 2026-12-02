@@ -9,6 +9,55 @@ dossiers. L'ancien nom refuse d'entraîner, mais ses checkpoints restent lisible
 Règle : chaque calcul répond à une question écrite ici avant le lancement, avec le critère
 de décision. `cluster/audit_runs.py` tourne après chaque campagne, avant toute analyse.
 
+## Campagne prioritaire (avant le LT) : vérification, CKA, courbe du bruit de bord
+
+Tout tourne sur le cluster, depuis la racine du dépôt (branche `refactor/structure`).
+
+```bash
+# 0. code + environnement (les trainers doivent être copiés dans nnU-Net AVANT le CKA)
+git pull && source .env_nnunet && pip install -e . --no-deps
+cp nnunet_trainers/nnUNetTrainerDegraded.py \
+   "$(python -c "import nnunetv2,os;print(os.path.join(nnunetv2.__path__[0],'training','nnUNetTrainer'))")/"
+mkdir -p results/logs
+
+# 1. Les checkpoints sont-ils ceux qui ont produit les scores ? (~10 min, 1 GPU)
+python cluster/verify_checkpoints.py --repredict 1 | tee results/logs/verify_checkpoints.log
+#    -> results/checkpoint_audit.csv ; tout doit être OK (un WARN « stored epoch » à ±1 est bénin)
+
+# 2. CKA couche par couche, folds 0 et 1 (< 1 h, 1 GPU) ; essai rapide d'abord
+python analysis/cka_layers.py --folds 0 --n-per-class 2 --max-cases 2 --out results/cka_trial
+nohup python analysis/cka_layers.py --folds 0 1 > results/logs/cka.log 2>&1 &
+#    -> results/cka/{cka_f*.csv, class_similarity_f*.csv, cka_layers.png}
+
+# 3. Calibration μ -> changement des labels (CPU, ~1 h), en parallèle
+nohup python pipeline/calibrate_drift_mu.py --workers 8 > results/logs/calib_mu.log 2>&1 &
+#    -> results/drift_mu_calibration_summary.csv : choisir 3 μ > 0 non saturés
+
+# 4. Test mécanique des nouveaux trainers (2 epochs), puis nettoyage OBLIGATOIRE
+DOSE_MUS="P025 P050 P100" bash cluster/launch_gpu.sh --tiers MD --folds 0 --debug
+#    attendre la fin, vérifier : cat $nnUNet_results/Dataset100_PARSE/*{Fixed,Dose}*/fold_0/noise_manifest.json
+#    (pipeline = boundary_drift avec le bon mu ; volume_change croissant avec mu)
+rm -rf $nnUNet_results/Dataset100_PARSE/nnUNetTrainer{DriftMu0Fixed,DoseDriftMu*}__nnUNetPlans__3d_fullres \
+       results_seeds/M2fix_Drift_mu0 results_seeds/Dose_mu*
+
+# 5. La courbe : vrai M2 (μ = 0) + 3 doses, folds 0 et 1 = 8 runs de 500 epochs
+GPUS="0 1" DOSE_MUS="P025 P050 P100" bash cluster/launch_gpu.sh --tiers MD --folds 0 1
+bash cluster/launch_gpu.sh --status
+
+# 6. Analyse, dès que des folds sont finis (courbe partielle possible)
+python analysis/drift_dose_curve.py --folds 0 1
+#    -> results/drift_dose_curve.csv, results/figures/drift_dose_curve.png
+```
+
+Ce que chaque étape permet de dire :
+- **1** : si tout est OK, les scores du papier viennent bien de ces checkpoints. Un FAIL bloque le CKA pour ce modèle.
+- **2** : CKA(M0, M1) comparé au plancher de même convention (M0/M0_s1, M1/M1_s1/M1rep, soit 4 réseaux omission). Là où la paire croisée sort du plancher, la convention est installée. Le tableau « fine ↔ poumon » par couche est la version mesurée de la slide 7.
+- **5–6** : hypothèse A (un μ fait mieux que M0 sur R*, au-delà du plancher M0_s1 − M0) ou B (aucun). Mesuré localement sur les folds 0 et 1, le plancher vaut : HD95 −0,09 mm [−0,25 ; 0,00], NSD@2 +0,0004 [−0,0006 ; 0,0013], clDice −0,0009 [−0,0033 ; 0,0015]. Le volume prédit bouge de −0,9 % [−1,5 ; −0,4] avec la seule graine.
+
+Coût de l'étape 5 : 8 runs d'environ 10 h chacun sur un A40 seul, soit 80 h GPU (environ 40 h avec 2 GPU, 20 h avec 4). Pour gagner du temps, lancer `--tiers M` tout de suite et `--tiers D` après la calibration (étape 3).
+
+Limite connue : le drift ne déplace que la bande de surface (±1 voxel), donc son effet sature au-delà de μ ≈ 1. La courbe couvre des biais d'au plus environ un voxel. L'étape 3 dit où se situe la saturation.
+
 ## Étapes, par coût croissant
 
 | # | Où | Coût | Commande | Question / résultat attendu |

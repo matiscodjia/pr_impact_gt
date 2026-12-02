@@ -66,3 +66,9 @@ def test_m1_unchanged(trainers):
 
 def test_generic_trainer_still_reads_the_config(trainers):
     assert pipeline(trainers.nnUNetTrainerDegraded) == [{"family": "distal_omission", "r": 2, "p": 0.3}]
+
+
+def test_dose_trainers_carry_their_mu(trainers):
+    for tag, mu in trainers.DOSE_MUS.items():
+        cls = getattr(trainers, f"nnUNetTrainerDoseDriftMu{tag}")
+        assert pipeline(cls) == [{"family": "boundary_drift", "r": 1, "p": 0.5, "mu": mu}], tag
