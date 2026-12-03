@@ -231,7 +231,7 @@ def run_fold(fold, args, rng):
     cases = json.load(open(os.path.join(pre, DATASET, "splits_final.json")))[fold]["val"]
     if args.max_cases:
         cases = cases[:args.max_cases]
-    patches, meta = [], []
+    patches, meta, views = [], [], []
     for case in cases:
         img = [os.path.join(raw, DATASET, "imagesTr", f"{case}_0000.nii.gz")]
         data, seg_star, _ = prep.run_case(img, os.path.join(raw, DATASET, "labelsTr", f"{case}.nii.gz"),
@@ -242,12 +242,17 @@ def run_fold(fold, args, rng):
         for cls, c in pick_centres(star, star & ~om, spacing, args.n_per_class, rng):
             patches.append(crop(data, c, size))
             meta.append(dict(fold=fold, case=case, cls=cls, z=c[0], y=c[1], x=c[2]))
+            if sum(v["cls"] == cls for v in views) < 6:     # visual check: 6 per class
+                lab = crop(np.stack([star, om]).astype(np.float32), c, size)
+                views.append(dict(cls=cls, case=case, ct=patches[-1][0], star=lab[0] > 0,
+                                  om=lab[1] > 0))
         print(f"  {case}: {sum(m['case'] == case for m in meta)} patches", flush=True)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, f"patches_f{fold}.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(meta[0]))
         w.writeheader()
         w.writerows(meta)
+    plot_patches(views, os.path.join(args.out, f"patches_f{fold}.png"))
     labels = np.array([m["cls"] for m in meta])
     case_idx = np.array([m["case"] for m in meta])
 
@@ -293,6 +298,38 @@ def run_fold(fold, args, rng):
         w.writeheader()
         w.writerows(sim_rows)
     return rows, sim_rows, layer_names
+
+
+def plot_patches(views, out_png):
+    """Visual check of the patch classes: central axial slice of each patch (the slice the
+    network's centre sees), R* contour in green, part removed by the omission in red."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    ncol = 6
+    fig, axes = plt.subplots(len(CLASSES), ncol, figsize=(2.2 * ncol, 2.4 * len(CLASSES)))
+    for i, cls in enumerate(CLASSES):
+        vs = [v for v in views if v["cls"] == cls]
+        for j in range(ncol):
+            ax = axes[i, j]
+            ax.axis("off")
+            if j >= len(vs):
+                continue
+            v = vs[j]
+            z = v["ct"].shape[0] // 2
+            h, w = v["ct"].shape[1:]
+            ys, xs = slice(h // 2 - 24, h // 2 + 24), slice(w // 2 - 24, w // 2 + 24)
+            ax.imshow(v["ct"][z][ys, xs], cmap="gray")
+            ax.contour(v["star"][z][ys, xs], levels=[0.5], colors="#1DB954", linewidths=1)
+            removed = v["star"][z] & ~v["om"][z]
+            if removed[ys, xs].any():
+                ax.contour(removed[ys, xs], levels=[0.5], colors="#F0394A", linewidths=1.2)
+            ax.plot(24, 24, "+", color="#FF8A1F", ms=12, mew=2)
+            ax.set_title(f"{cls} · {v['case'][-4:]}", fontsize=8)
+    fig.suptitle("Patch centres (orange +), 48x48 voxels around it; green = R*, red = removed in R-")
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
 
 
 def plot(all_rows, all_sim, layer_names, out_png):
