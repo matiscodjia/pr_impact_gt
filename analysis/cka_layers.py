@@ -14,14 +14,18 @@ Protocol (fixed before looking at the result):
        medium : centreline, radius in [1.5, 3) mm
        thin   : centreline, radius < 1.5 mm AND removed by the omission reference R-
        lung   : no vessel within 6 mm, a vessel within 15 mm (inside the lung)
-     N_PER_CLASS centres per case and class (fixed seed, >= 20 mm apart). The input is one
+       (lung also: smoothed density < -600 HU -- PARSE annotates arteries only, so veins,
+        heart and chest wall carry no label)
+     N_PER_CLASS centres per case and class (fixed seed, >= 20 mm apart); the values that
+     define the class are written per patch (patches_f*.csv) and summarised in the log. The input is one
      nnU-Net patch (plans patch_size) centred on each centre; the SAME patches go through
      every network.
   2. Features. Each encoder stage and each decoder stage is hooked; the feature vector of
      a patch at a layer = mean of the feature map over the 3x3x3 neighbourhood of the
      centre (the centre maps to the centre of every feature map).
   3. Linear CKA (Kornblith et al., ICML 2019) between two networks, per layer, on the
-     centred features of all patches; also on the thin patches only.
+     centred features of all patches; also on the thin patches only. Also the debiased
+     estimator (column cka_debiased): the plain one is inflated when patches ~ channels.
   4. Floor = CKA of the same-convention pairs. 95 % intervals by bootstrap over CASES.
   5. Class similarity (the table of the talk): per network and layer, mean cosine
      similarity between the patches of two classes (features centred per layer).
@@ -81,7 +85,12 @@ def audit_failures(path="results/checkpoint_audit.csv"):
 
 
 # ---------------------------------------------------------------------------- patches
-def pick_centres(star, omitted, spacing, n, rng, min_sep_mm=20.0):
+def pick_centres(star, omitted, hu, spacing, n, rng, min_sep_mm=20.0):
+    """Centres per class + diagnostics (checked values, written to patches_f*.csv).
+
+    PARSE annotates the pulmonary ARTERIES only: veins, heart and chest wall carry no label,
+    so "lung" also requires air at the centre (smoothed density < -600 HU)."""
+    from scipy.ndimage import uniform_filter
     edt_in = distance_transform_edt(star, sampling=spacing)
     medial = star & (edt_in >= maximum_filter(edt_in, size=3) - 1e-6)
     edt_out = distance_transform_edt(~star, sampling=spacing)
@@ -89,7 +98,8 @@ def pick_centres(star, omitted, spacing, n, rng, min_sep_mm=20.0):
         "trunk": medial & (edt_in >= 4.0),
         "medium": medial & (edt_in >= 1.5) & (edt_in < 3.0),
         "thin": medial & (edt_in < 1.5) & omitted,
-        "lung": (~star) & (edt_out >= 6.0) & (edt_out <= 15.0),
+        "lung": (~star) & (edt_out >= 6.0) & (edt_out <= 15.0)
+                & (uniform_filter(hu, size=5) < -600),
     }
     out = []
     for cls in CLASSES:
@@ -101,7 +111,12 @@ def pick_centres(star, omitted, spacing, n, rng, min_sep_mm=20.0):
                 chosen.append(p)
             if len(chosen) == n:
                 break
-        out += [(cls, tuple(int(v) for v in p)) for p in chosen]
+        for p in chosen:
+            c = tuple(int(v) for v in p)
+            out.append((cls, c, dict(in_star=bool(star[c]), removed=bool(omitted[c]),
+                                     radius_mm=round(float(edt_in[c]), 2),
+                                     dist_to_vessel_mm=round(float(edt_out[c]), 2),
+                                     hu=round(float(hu[c])))))
     return out
 
 
@@ -162,6 +177,24 @@ def linear_cka(X, Y):
     num = np.linalg.norm(Y.T @ X, "fro") ** 2
     den = np.linalg.norm(X.T @ X, "fro") * np.linalg.norm(Y.T @ Y, "fro")
     return float(num / den) if den > 0 else np.nan
+
+
+def debiased_cka(X, Y):
+    """Linear CKA with the unbiased HSIC estimator (Song et al. 2012; Nguyen et al. 2021):
+    the plain estimator is inflated when the number of patches is not >> the channels."""
+    def hsic_u(K, L):
+        n = K.shape[0]
+        K, L = K.copy(), L.copy()
+        np.fill_diagonal(K, 0)
+        np.fill_diagonal(L, 0)
+        one = np.ones(n)
+        return (np.trace(K @ L) + (one @ K @ one) * (one @ L @ one) / ((n - 1) * (n - 2))
+                - 2 * (one @ K @ L @ one) / (n - 2)) / (n * (n - 3))
+    X = X - X.mean(0)
+    Y = Y - Y.mean(0)
+    K, L = X @ X.T, Y @ Y.T
+    den = np.sqrt(hsic_u(K, K) * hsic_u(L, L))
+    return float(hsic_u(K, L) / den) if den > 0 else np.nan
 
 
 def boot_cka(X, Y, case_idx, n_boot, rng):
@@ -228,6 +261,7 @@ def run_fold(fold, args, rng):
     spacing = np.array(cm.spacing, dtype=float)
     size = tuple(int(s) for s in cm.patch_size)
     prep = cm.preprocessor_class(verbose=False)
+    fg = pm.plans["foreground_intensity_properties_per_channel"]["0"]
     cases = json.load(open(os.path.join(pre, DATASET, "splits_final.json")))[fold]["val"]
     if args.max_cases:
         cases = cases[:args.max_cases]
@@ -239,9 +273,10 @@ def run_fold(fold, args, rng):
         _, seg_om, _ = prep.run_case(img, os.path.join(raw, DATASET, args.omission_dir, f"{case}.nii.gz"),
                                      pm, cm, ds_json)
         star, om = seg_star[0] > 0, seg_om[0] > 0
-        for cls, c in pick_centres(star, star & ~om, spacing, args.n_per_class, rng):
+        hu = data[0] * fg["std"] + fg["mean"]
+        for cls, c, diag in pick_centres(star, star & ~om, hu, spacing, args.n_per_class, rng):
             patches.append(crop(data, c, size))
-            meta.append(dict(fold=fold, case=case, cls=cls, z=c[0], y=c[1], x=c[2]))
+            meta.append(dict(fold=fold, case=case, cls=cls, z=c[0], y=c[1], x=c[2], **diag))
             if sum(v["cls"] == cls for v in views) < 6:     # visual check: 6 per class
                 lab = crop(np.stack([star, om]).astype(np.float32), c, size)
                 views.append(dict(cls=cls, case=case, ct=patches[-1][0], star=lab[0] > 0,
@@ -254,6 +289,11 @@ def run_fold(fold, args, rng):
         w.writerows(meta)
     plot_patches(views, os.path.join(args.out, f"patches_f{fold}.png"))
     labels = np.array([m["cls"] for m in meta])
+    import pandas as pd
+    diag = pd.DataFrame(meta).groupby("cls")[["in_star", "removed", "radius_mm",
+                                               "dist_to_vessel_mm", "hu"]].mean()
+    print("  check (mean per class): in_star, removed, radius_mm, dist_to_vessel_mm, HU")
+    print(diag.round(2).to_string())
     case_idx = np.array([m["case"] for m in meta])
 
     # features of every network on the same patches
@@ -281,7 +321,8 @@ def run_fold(fold, args, rng):
                     lo, hi = boot_cka(X, Y, case_idx[sel], args.n_boot, rng)
                     rows.append(dict(fold=fold, layer=layer, model_a=a, model_b=b,
                                      conv_a=conv_of[a], conv_b=conv_of[b], pair=pair, subset=subset,
-                                     cka=round(linear_cka(X, Y), 5), lo=round(lo, 5), hi=round(hi, 5)))
+                                     cka=round(linear_cka(X, Y), 5), lo=round(lo, 5), hi=round(hi, 5),
+                                     cka_debiased=round(debiased_cka(X, Y), 5)))
     with open(os.path.join(args.out, f"cka_f{fold}.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -364,7 +405,7 @@ def plot(all_rows, all_sim, layer_names, out_png):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1])
-    ap.add_argument("--n-per-class", type=int, default=5)
+    ap.add_argument("--n-per-class", type=int, default=10)
     ap.add_argument("--max-cases", type=int, default=0)
     ap.add_argument("--n-boot", type=int, default=200)
     ap.add_argument("--omission-dir", default="labelsTr_GT_minus_omission",
