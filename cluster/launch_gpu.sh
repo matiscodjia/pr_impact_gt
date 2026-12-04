@@ -152,7 +152,12 @@ for m in "${MODELS[@]}"; do
   mkdir -p "$OUT/$m"
   # setsid: new process group => survives the ssh logout; --stop kills the whole group.
   # PYTHONUNBUFFERED: otherwise the model log (a file) stays empty for hours (Python buffer).
-  CUDA_VISIBLE_DEVICES="$gpu" PYTHONUNBUFFERED=1 setsid nohup "${cmd[@]}" >> "$OUT/logs/$m.log" 2>&1 < /dev/null &
+  # one torch.compile / Triton cache per process: several trainings compiling at the same
+  # time into the shared ~/.triton/cache crashed with KeyError: 'cubin' (2026-12-04).
+  CUDA_VISIBLE_DEVICES="$gpu" PYTHONUNBUFFERED=1 \
+    TRITON_CACHE_DIR="$HOME/.cache/prgt_compile/$m/triton" \
+    TORCHINDUCTOR_CACHE_DIR="$HOME/.cache/prgt_compile/$m/inductor" \
+    setsid nohup "${cmd[@]}" >> "$OUT/logs/$m.log" 2>&1 < /dev/null &
   echo "$!@$HOST" > "$OUT/logs/$m.pid"; launched=$((launched+1))
 done
 [[ "$DRY" == 1 ]] && { echo; echo "dry-run: nothing launched."; exit 0; }
