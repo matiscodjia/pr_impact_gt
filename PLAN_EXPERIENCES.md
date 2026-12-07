@@ -32,16 +32,17 @@ nohup python analysis/cka_layers.py --folds 0 1 > results/logs/cka.log 2>&1 &
 # 3. Calibration μ -> changement des labels (CPU, ~1 h), en parallèle
 nohup python pipeline/calibrate_drift_mu.py --workers 8 > results/logs/calib_mu.log 2>&1 &
 #    -> results/drift_mu_calibration_summary.csv : choisir 3 μ > 0 non saturés
+#    retenus : P025 / P100 / P200, volume mesuré +3 / +9 / +19 % (μ = 0 : ≈ +1 %)
 
 # 4. Test mécanique des nouveaux trainers (2 epochs), puis nettoyage OBLIGATOIRE
-DOSE_MUS="P025 P050 P100" bash cluster/launch_gpu.sh --tiers MD --folds 0 --debug
+DOSE_MUS="P025 P100 P200" bash cluster/launch_gpu.sh --tiers MD --folds 0 --debug
 #    attendre la fin, vérifier : cat $nnUNet_results/Dataset100_PARSE/*{Fixed,Dose}*/fold_0/noise_manifest.json
 #    (pipeline = boundary_drift avec le bon mu ; volume_change croissant avec mu)
 rm -rf $nnUNet_results/Dataset100_PARSE/nnUNetTrainer{DriftMu0Fixed,DoseDriftMu*}__nnUNetPlans__3d_fullres \
        results_seeds/M2fix_Drift_mu0 results_seeds/Dose_mu*
 
 # 5. La courbe : vrai M2 (μ = 0) + 3 doses, folds 0 et 1 = 8 runs de 500 epochs
-GPUS="0 1" DOSE_MUS="P025 P050 P100" bash cluster/launch_gpu.sh --tiers MD --folds 0 1
+GPUS="0 1" DOSE_MUS="P025 P100 P200" bash cluster/launch_gpu.sh --tiers MD --folds 0 1
 bash cluster/launch_gpu.sh --status
 
 # 6. Analyse, dès que des folds sont finis (courbe partielle possible)
@@ -56,7 +57,7 @@ Ce que chaque étape permet de dire :
 
 Coût de l'étape 5 : 8 runs d'environ 10 h chacun sur un A40 seul, soit 80 h GPU (environ 40 h avec 2 GPU, 20 h avec 4). Pour gagner du temps, lancer `--tiers M` tout de suite et `--tiers D` après la calibration (étape 3).
 
-Limite connue : le drift ne déplace que la bande de surface (±1 voxel), donc son effet sature au-delà de μ ≈ 1. La courbe couvre des biais d'au plus environ un voxel. L'étape 3 dit où se situe la saturation.
+Limite connue : le drift ne déplace que la bande de surface (±1 voxel). La calibration (étape 3) ne montre pas de saturation jusqu'à μ = 2 (+19 % de volume contre +9 % à μ = 1), d'où P200 plutôt que P050.
 
 ## Étapes, par coût croissant
 
