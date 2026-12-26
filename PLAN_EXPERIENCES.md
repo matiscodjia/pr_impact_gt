@@ -94,3 +94,17 @@ rm -rf "$nnUNet_results"/Dataset100_PARSE/nnUNetTrainerDriftMu0Fixed__nnUNetPlan
 - Tableau des affirmations chiffrées de `report/isbi/main_isbi.tex`, avec un statut pour chacune : correcte / fausse (M2) / à remesurer.
 - Tests sur jouets pour HD95 et NSD, et pour l'omission.
 - Archiver l'étude `boundary_shift` (non commitée) : `prgt/noise.py`, `configs/dose_grid.yaml`, `cluster/{make_dose_config,prepare_dose}.py`, `analysis/dose_training.py`, `pipeline/calibrate_dose.py`, `tests/test_noise_shift.py`.
+
+## Journal
+
+### 2026-12-23 : la courbe de dose n'a pas encore été entraînée
+- `audit_runs.py` : M2fix (μ = 0), P025, P100 et P200 n'existent qu'au fold 0, avec **2 epochs** (test `--debug` de l'étape 4). Leurs `metrics.csv` ne sont **pas interprétables** ; ces dossiers doivent être supprimés avant l'étape 5.
+- Le test mécanique est réussi : `boundary_drift`, bon μ partout, changement de volume des labels +0,95 % / +3,3 % / +9,5 % / +18,9 % (attendu : ≈ +1 / +3 / +9 / +19 %).
+- μ = 0 n'est pas « sans bruit » : c'est un bruit de bord sans biais imposé (r = 1, p = 0,5). La référence sans bruit est M0.
+
+**Prédiction de Matis, écrite avant tout score valide** : hypothèse B. La dégradation est continue avec la dose, dès μ = 0 ; il n'y a pas d'effet bénéfique de type augmentation de données. Pas de prédiction chiffrée.
+
+### 2026-12-26 : fold 0 entraîné, campagne automatisée
+- Fold 0 fini pour les 4 modèles : 500 epochs, bon bruit, bon μ (audit). Le GPU est ensuite resté inoccupé : les 4 orchestrateurs recalculaient chacun les mêmes scores.
+- `cluster/campaign.py start | status | stop` remplace les étapes 5 et 6 et le lancement du vrai M2 : fold 1 des 4 modèles, puis folds 2, 3, 4 du vrai M2 (85 cas), scores en parallèle, contrôle de chaque fold, courbe de dose (folds 0 et 1).
+- Priorité décidée : corriger le faux M2 sur les 85 cas avant le gel des résultats (5 janvier).

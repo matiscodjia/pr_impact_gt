@@ -73,8 +73,13 @@ def _process_case(task):
     return rows
 
 
-def build_tasks(config, clean_dir, nnunet_results, cfg, scenarios, done, num_epochs):
-    """Tasks (model, fold, case) still to compute, skipping the keys in ``done``."""
+def build_tasks(config, clean_dir, nnunet_results, cfg, scenarios, done, num_epochs,
+                complete_only=False):
+    """Tasks (model, fold, case) still to compute, skipping the keys in ``done``.
+
+    ``complete_only``: skip a fold whose validation is still being written (nnU-Net writes
+    validation/summary.json last), to score safely while trainings run.
+    """
     tasks = []
     for model in config["experiment"]["models"]:
         rdir = resolve_results_dir(nnunet_results, model["dataset_id"], model["trainer"], cfg)
@@ -85,6 +90,8 @@ def build_tasks(config, clean_dir, nnunet_results, cfg, scenarios, done, num_epo
             val_dir = os.path.join(fold_dir, "validation")
             _, mtime, finished = checkpoint_info(fold_dir)
             if not finished or not os.path.isdir(val_dir):
+                continue
+            if complete_only and not os.path.exists(os.path.join(val_dir, "summary.json")):
                 continue
             for pred_path in sorted(glob.glob(os.path.join(val_dir, "*.nii.gz"))):
                 case = os.path.basename(pred_path)
@@ -104,10 +111,17 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-tasks-per-child", type=int, default=4,
                         help="recycle each worker after N cases (bounds memory)")
+    parser.add_argument("--models", nargs="*", help="score only these models (by name)")
+    parser.add_argument("--complete-only", action="store_true",
+                        help="only folds whose validation is complete (summary.json)")
     args = parser.parse_args()
 
     with open(args.config) as f:
         config = yaml.safe_load(f)
+
+    if args.models:
+        config["experiment"]["models"] = [m for m in config["experiment"]["models"]
+                                          if m["name"] in args.models]
 
     nnunet_raw = os.environ.get("nnUNet_raw", "nnUNet_data/nnUNet_raw")
     nnunet_results = os.environ.get("nnUNet_results", "nnUNet_data/nnUNet_results")
@@ -124,7 +138,8 @@ def main():
     done = rs.existing_keys(df)
     print(f"Master table: {len(df)} rows already present")
 
-    tasks = build_tasks(config, clean_dir, nnunet_results, cfg, scenarios, done, num_epochs)
+    tasks = build_tasks(config, clean_dir, nnunet_results, cfg, scenarios, done, num_epochs,
+                        args.complete_only)
     if not tasks:
         print("Nothing new to collect.")
         return

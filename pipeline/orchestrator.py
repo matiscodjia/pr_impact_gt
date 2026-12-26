@@ -339,6 +339,8 @@ def main():
                         help="calibration run (one long fold + snapshots), then calibrate_epochs.py")
     parser.add_argument("--no-npz", action="store_true",
                         help="do not write the validation softmax probabilities (saves space and time)")
+    parser.add_argument("--no-score", action="store_true",
+                        help="train only: no scoring nor report (cluster/campaign.py scores apart)")
     parser.add_argument("--no-progress", action="store_true",
                         help="no progress bar (raw logs)")
     args = parser.parse_args()
@@ -454,11 +456,12 @@ def main():
         print(f"  -> {uid}: {state}" + (f" ({err})" if err else ""))
 
         # Refresh the scores and the report after every finished fold.
-        if state == "done":
+        if state == "done" and not args.no_score:
             refresh_outputs(args.config, args.results_dir)
 
     # final refresh
-    refresh_outputs(args.config, args.results_dir)
+    if not args.no_score:
+        refresh_outputs(args.config, args.results_dir)
     done = sum(1 for u in ledger["units"].values() if u.get("state") == "done")
     print(f"\n[orchestrator] finished: {done}/{len(ledger['units'])} units done. "
           f"See {os.path.join(args.results_dir, 'STATUS.md')}")
