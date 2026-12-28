@@ -108,3 +108,18 @@ rm -rf "$nnUNet_results"/Dataset100_PARSE/nnUNetTrainerDriftMu0Fixed__nnUNetPlan
 - Fold 0 fini pour les 4 modèles : 500 epochs, bon bruit, bon μ (audit). Le GPU est ensuite resté inoccupé : les 4 orchestrateurs recalculaient chacun les mêmes scores.
 - `cluster/campaign.py start | status | stop` remplace les étapes 5 et 6 et le lancement du vrai M2 : fold 1 des 4 modèles, puis folds 2, 3, 4 du vrai M2 (85 cas), scores en parallèle, contrôle de chaque fold, courbe de dose (folds 0 et 1).
 - Priorité décidée : corriger le faux M2 sur les 85 cas avant le gel des résultats (5 janvier).
+
+### 2026-12-28 : critère de décision pour le vrai M2, écrit avant d'ouvrir ses scores
+**Question** : quand la référence passe de R* à R⁻ (omission), le vrai M2, qui n'a jamais vu d'omission, passe-t-il devant M0 comme le fait M1 ?
+
+**Prédiction de Matis** : aucune (« je ne sais pas du tout »). Le résultat sera donc présenté comme exploratoire, pas comme la confirmation d'une hypothèse.
+
+**Mesures** : HD95 et NSD@2, les deux métriques où M1 s'inverse dans l'article. 85 cas, et la règle de l'article : interaction ι significative (Wilcoxon apparié, correction BH sur les 126 tests, le vrai M2 remplaçant l'ancien), changement de signe de la différence moyenne, et |Δ sous R⁻| ≥ MDD.
+
+| Verdict (par métrique) | Condition | Conséquence pour l'article |
+|---|---|---|
+| **A**, il s'inverse | M2/M0 remplit la règle | L'affirmation « un modèle sans omission s'inverse aussi » est rétablie, avec de nouveaux chiffres. |
+| **B**, il ne s'inverse pas | La règle n'est pas remplie **et** ι(M1, M0) dépasse ι(M2, M0), test apparié significatif | L'affirmation est retirée : profiter de R⁻ demande d'avoir appris sa convention. |
+| **Non résolu** | Ni A ni B | L'affirmation est retirée, sans conclure à B. |
+
+Le fold 0 seul (17 cas) est descriptif : il ne donne aucun verdict et ne change pas ce critère.
